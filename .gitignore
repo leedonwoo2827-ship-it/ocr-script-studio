@@ -1,0 +1,19 @@
+# 파이썬
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 생성 산출물 / 중간물 (용량 큼·재생성 가능)
+build/
+*.err.txt
+tools/app.log
+tools/scriptgen/panel.json
+
+# OCR 원본 스캔/중간 (사용자 자료)
+.assets/
+assets/*.pdf
+
+# OS
+.DS_Store
+Thumbs.db

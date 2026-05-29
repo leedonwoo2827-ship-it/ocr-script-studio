@@ -1,0 +1,11 @@
+{
+  "audience": "middle2",
+  "coverage": "full",
+  "length_mode": "auto",
+  "target_value": 0,
+  "genre": "classic-documentary-full",
+  "narration_speed": "auto",
+  "image_model": "nano_banana",
+  "episode_split": "auto",
+  "emphasis": ["concepts", "events", "people", "timeline"]
+}

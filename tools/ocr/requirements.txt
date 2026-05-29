@@ -1,0 +1,6 @@
+# pdf-ocr-local 핵심부 차용 (스캔본 OCR + 디지털 PDF 추출)
+paddleocr>=3.5.0
+paddlepaddle>=3.0.0     # CPU 휠. GPU 사용 시 paddlepaddle-gpu + CUDA 별도 설치
+pypdfium2>=4.30.0       # PDF 페이지 렌더
+pymupdf>=1.27.0         # --digital 모드 텍스트 레이어 추출
+pypdf>=6.0             # (이미 설치됨) split_merge 등

@@ -1,0 +1,13 @@
+# 대본 스튜디오 — 전체 의존성
+# 주의: paddle 계열은 반드시 아래 버전으로 핀 고정(신버전은 CPU oneDNN/torch 크래시)
+
+# OCR (pdf-ocr-local 핵심부)
+paddlepaddle==3.0.0
+paddleocr==3.5.0
+paddlex==3.5.2
+pypdfium2>=4.30.0
+pymupdf>=1.27.0
+pypdf>=6.0
+
+# 웹앱
+gradio>=4.0
