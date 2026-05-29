@@ -28,6 +28,12 @@ import ocr_pdf            # noqa: E402
 import panel as panel_mod  # noqa: E402
 import make_script as ms  # noqa: E402
 import schema             # noqa: E402
+sys.path.insert(0, str(TOOLS))
+import batch_prep         # noqa: E402
+import shutil             # noqa: E402
+
+ASSETS = ROOT / "assets"
+FORGE = ROOT / "forge_input"
 
 BUILD_OCR = ROOT / "build" / "ocr"
 BUILD_SCRIPT = ROOT / "build" / "script"
@@ -160,12 +166,83 @@ def do_generate(md, model, chapter, title, subtitle, part, prefix, *panel_values
 
 
 # ---------------------------------------------------------------------------
+# 배치: 여러 PDF → ScriptForge 입력 세트(zip)
+# ---------------------------------------------------------------------------
+def do_batch(uploaded, use_assets, mode, audience, minutes,
+             progress=gr.Progress(track_tqdm=False)):
+    logs = []
+
+    def log(m):
+        print(f"[BATCH] {m}", flush=True)
+        logs.append(str(m))
+
+    # 대상 PDF 결정
+    if use_assets:
+        pdfs = sorted(ASSETS.glob("*.pdf"))
+    else:
+        pdfs = [u for u in (uploaded or [])]
+    if not pdfs:
+        yield "⚠️ PDF가 없습니다. 업로드하거나 'assets/ 폴더 전체' 체크.", None
+        return
+
+    digital = (mode == "디지털(긁히는 PDF)")
+    prof = panel_mod._aud.get(audience)
+    guide_over = {
+        "audience": prof["label"],
+        "episode_length_seconds": int(minutes) * 60,
+        "narration_style": {"tone": ms.prompts.GENRE_TONE["classic-documentary-full"],
+                            "person": "3인칭", "tempo": "measured",
+                            "chars_per_second": prof["cps"]},
+    }
+    log(f"대상 {len(pdfs)}개 PDF · {prof['label']} · {minutes}분 · {'디지털' if digital else 'OCR'}")
+    progress(0.05, desc="배치 시작...")
+    try:
+        manifest = batch_prep.process(pdfs, digital=digital, dpi=300,
+                                      guide_over=guide_over, log=log)
+    except Exception as e:  # noqa: BLE001
+        yield "오류:\n" + "\n".join(logs) + f"\n\n{e}", None
+        return
+    progress(0.9, desc="zip 생성...")
+
+    # 핸드오프 문서 포함 보장 후 zip
+    zip_base = ROOT / "build" / "forge_input"
+    (ROOT / "build").mkdir(exist_ok=True)
+    shutil.make_archive(str(zip_base), "zip", root_dir=str(FORGE))
+    log(f"zip: {zip_base}.zip ({len(manifest)}개 절)")
+    progress(1.0, desc="완료")
+    summary = "\n".join(logs) + (
+        f"\n\n✅ {len(manifest)}개 절 입력 생성 완료.\n"
+        f"forge_input/ (sample/*.md, output/_series_guide.json, HANDOFF_FOR_SCRIPTFORGE.md)\n"
+        "→ 압축 다운로드해서 scriptforge 폴더로 옮긴 뒤 /forge-batch")
+    yield summary, str(zip_base) + ".zip"
+
+
+# ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
 def build_ui():
     with gr.Blocks(title="대본 스튜디오 (로컬)", theme=gr.themes.Soft()) as demo:
         gr.Markdown("# 📚 대본 스튜디오 — PDF → OCR → 로컬 LLM 다큐 대본(JSON)\n"
                     "PDF를 올리고 ① OCR → ② 스튜디오 패널 설정 → ③ 대본 생성. 전부 로컬(Ollama).")
+
+        with gr.Accordion("🗂 배치 → ScriptForge 입력 (여러 PDF 한 번에)", open=True):
+            gr.Markdown("여러 PDF(또는 assets/ 폴더 전체)를 일괄 OCR·정제해 **scriptforge 입력 세트**"
+                        "(`sample/*.md` + `_series_guide.json` + 핸드오프 문서)를 만들고 ZIP으로 받습니다.\n"
+                        "→ ZIP을 scriptforge 폴더로 옮겨 `/forge-batch` 하면 고품질 대본(Claude)이 절별로 생성됩니다.")
+            with gr.Row():
+                with gr.Column(scale=5):
+                    batch_use_assets = gr.Checkbox(value=True, label="assets/ 폴더 전체 사용(체크 해제 시 아래 업로드)")
+                    batch_files = gr.File(label="여러 PDF 업로드(드래그)", file_types=[".pdf"],
+                                          file_count="multiple", type="filepath")
+                with gr.Column(scale=4):
+                    batch_mode = gr.Radio(["스캔본(OCR)", "디지털(긁히는 PDF)"],
+                                          value="스캔본(OCR)", label="입력 종류")
+                    batch_audience = gr.Dropdown(choices=[(l, k) for k, l in panel_mod._aud.labels()],
+                                                 value=panel_mod._aud.DEFAULT_AUDIENCE, label="대상")
+                    batch_minutes = gr.Slider(6, 30, value=15, step=1, label="목표 분량(분)")
+            batch_btn = gr.Button("🗂 배치 입력 생성 (전체 OCR + 정제)", variant="primary")
+            batch_status = gr.Textbox(label="배치 로그/상태", lines=8)
+            batch_zip = gr.File(label="ScriptForge 입력 ZIP 다운로드")
 
         with gr.Row():
             # ── 좌: 소스 ──
@@ -224,6 +301,9 @@ def build_ui():
         json_out = gr.Code(label="대본 JSON", language="json")
         file_out = gr.File(label="JSON 다운로드")
 
+        batch_btn.click(do_batch,
+                        [batch_files, batch_use_assets, batch_mode, batch_audience, batch_minutes],
+                        [batch_status, batch_zip])
         ocr_btn.click(do_ocr, [pdf, mode, dpi], [md_box, ocr_status])
         refresh_btn.click(lambda: gr.update(choices=list_saved_ocr()), None, [saved_dd])
         load_btn.click(load_saved_ocr, [saved_dd], [md_box, ocr_status])

@@ -34,13 +34,13 @@ OLLAMA_URL = "http://localhost:11434/api/generate"
 # Ollama 클라이언트
 # ---------------------------------------------------------------------------
 def ollama_json(model: str, prompt: str, num_ctx: int = 8192,
-                temperature: float = 0.6, retries: int = 2) -> dict:
+                temperature: float = 0.6, retries: int = 2, out_headroom: int = 3072) -> dict:
     """format=json 으로 호출하고 단일 JSON 객체를 파싱해 반환.
-    num_ctx는 프롬프트 길이에 맞춰 자동 확장(과도한 컨텍스트는 14B 모델 prefill을 느리게 함)."""
-    # 한국어/영어 혼합 대략 추정: 문자수/2 ≈ 토큰수. 여유 2k.
-    need = len(prompt) // 2 + 2048
+    num_ctx는 프롬프트 길이 + 출력 여유분에 맞춰 자동 확장."""
+    # 한국어/영어 혼합 대략 추정: 문자수/2 ≈ 토큰수. 출력 여유분 out_headroom.
+    need = len(prompt) // 2 + out_headroom
     if need > num_ctx:
-        num_ctx = min(16384, ((need // 1024) + 1) * 1024)
+        num_ctx = min(20480, ((need // 1024) + 1) * 1024)
     payload = {
         "model": model,
         "prompt": prompt,
@@ -82,6 +82,43 @@ def _parse_json(text: str) -> dict:
 # ---------------------------------------------------------------------------
 def count_pages(md: str) -> int:
     return max(1, len(re.findall(r"^## p\.\d+", md, re.M)))
+
+
+def clean_ocr(md: str, max_chars: int = 14000) -> str:
+    """OCR 잡음(지도 라벨·낱글자·깨진 줄) 제거 → 분석 입력을 줄여 출력 컨텍스트 확보.
+    한글이 충분하고 한글 비율이 높은 줄만 남긴다(헤더 ## p.N 유지)."""
+    out = []
+    for line in md.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("#"):          # 제목/페이지 헤더 유지
+            out.append(s)
+            continue
+        if s.startswith(">"):          # source 메타 줄 스킵
+            continue
+        hangul = sum(1 for ch in s if "가" <= ch <= "힣")
+        nonspace = sum(1 for ch in s if not ch.isspace())
+        if hangul >= 6 and nonspace and (hangul / nonspace) >= 0.45:
+            out.append(s)
+    text = "\n".join(out)
+    return text[:max_chars]
+
+
+def analyze(md: str, settings: dict, model: str, log=lambda m: None):
+    """분석 + 권장 씬 수. 잡음 제거 + 개념 비면 1회 재시도."""
+    text = clean_ocr(md)
+    analysis = ollama_json(model, prompts.analyze_prompt(text, settings), out_headroom=4096)
+    if not analysis.get("concepts"):
+        log("    ! 개념 0개 → 재시도(컨텍스트 축소)")
+        analysis = ollama_json(model, prompts.analyze_prompt(clean_ocr(md, 10000), settings),
+                               out_headroom=4096, temperature=0.4)
+    concepts = analysis.get("concepts", [])
+    rec = schema.recommend_scene_count(
+        settings["_audience_profile"], len(concepts), count_pages(md),
+        settings["coverage_factor"], force_single=(settings["episode_split"] == "single"),
+    )
+    return analysis, rec
 
 
 AVG_SCENE_SEC = 45      # 씬당 평균 길이(내레이션 길이 하한 기준)
@@ -175,21 +212,10 @@ def build_skeleton(analysis: dict, target: int, title: str) -> list:
     return stubs
 
 
-def analyze(md: str, settings: dict, model: str):
-    """분석 + 권장 씬 수 계산 (UI '권장 씬 수 보기'에서도 재사용)."""
-    analysis = ollama_json(model, prompts.analyze_prompt(md, settings))
-    concepts = analysis.get("concepts", [])
-    rec = schema.recommend_scene_count(
-        settings["_audience_profile"], len(concepts), count_pages(md),
-        settings["coverage_factor"], force_single=(settings["episode_split"] == "single"),
-    )
-    return analysis, rec
-
-
 def generate(md: str, settings: dict, model: str, meta_over: dict, prefix: str, log=_stderr_log):
     # 1) 분석
     log("· [1/3] 챕터 분석 (LLM)...")
-    analysis, rec = analyze(md, settings, model)
+    analysis, rec = analyze(md, settings, model, log=log)
     concepts = analysis.get("concepts", [])
     n_pages = count_pages(md)
     target = resolve_target(rec, settings)
@@ -324,11 +350,7 @@ def main():
 
     if args.analyze_only:
         print("· 챕터 분석 (LLM)...", file=sys.stderr)
-        analysis = ollama_json(args.model, prompts.analyze_prompt(md, settings))
-        concepts = analysis.get("concepts", [])
-        rec = schema.recommend_scene_count(
-            settings["_audience_profile"], len(concepts), count_pages(md),
-            settings["coverage_factor"], settings["episode_split"] == "single")
+        analysis, rec = analyze(md, settings, args.model, log=_stderr_log)
         print(json.dumps({"analysis": analysis, "recommendation": rec,
                           "settings": {k: v for k, v in settings.items() if not k.startswith("_")}},
                          ensure_ascii=False, indent=2))

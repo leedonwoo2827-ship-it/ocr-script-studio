@@ -6,6 +6,7 @@ venv/
 
 # 생성 산출물 / 중간물 (용량 큼·재생성 가능)
 build/
+forge_input/
 *.err.txt
 tools/app.log
 tools/scriptgen/panel.json
