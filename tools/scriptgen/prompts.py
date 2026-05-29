@@ -107,6 +107,32 @@ def lineup_prompt(analysis: dict, target_scenes: int, settings: dict) -> str:
 # ---------------------------------------------------------------------------
 # 3) 씬 상세 생성 (배치)
 # ---------------------------------------------------------------------------
+def verify_prompt(items: list, settings: dict) -> str:
+    """사실 검증·교정 패스: 각 narration_text가 facts 근거에 충실한지 검사하고
+    근거 밖 내용을 제거·교정한 narration을 돌려준다."""
+    payload = json.dumps(items, ensure_ascii=False, indent=2)
+    return f"""당신은 엄격한 사실 검증 편집자다. 아래 각 씬의 narration_text가 같은 씬의 facts(근거 사실)에
+충실한지 검사하라. **facts에 없는 사건·지명·인물·연도(다른 단원 내용이나 모델이 지어낸 것)** 가 있으면
+그 부분을 제거하고 facts 범위 안에서 자연스럽게 다시 쓴다. 인물·용어 오기는 facts 표기로 교정한다.
+(예: facts에 없는 '이집트/피라미드/메소포타미아', '오르투스 카이사르'(→옥타비아누스) 같은 것)
+
+반드시 아래 형식의 **단일 JSON 객체**만 출력하라:
+{{
+  "scenes": [
+    {{
+      "grounded": true,
+      "issues": ["발견한 근거 밖 내용/오기 목록(없으면 빈 배열)"],
+      "narration_text": "검증·교정된 한국어 내레이션(문제 없으면 원문 그대로, 길이 유지)"
+    }}
+  ]
+}}
+- 입력 개수와 출력 scenes 개수·순서는 정확히 같아야 한다. 한국어/영어 외 문자 혼입 금지.
+
+[검사할 씬들]
+{payload}
+"""
+
+
 def scene_detail_prompt(batch: list, settings: dict, full_title: str) -> str:
     cps = settings["cps"]
     body_min = int(cps * 42)   # body 내레이션 최소 글자수(약 42초)

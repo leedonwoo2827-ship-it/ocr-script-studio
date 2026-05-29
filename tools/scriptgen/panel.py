@@ -104,6 +104,17 @@ PANEL = [
         "help": "권장 씬 수가 임계 초과 시 분할 권장 여부. single이면 한 영상으로 강제.",
     },
     {
+        "id": "fact_check",
+        "label": "사실 검증",
+        "type": "combobox",
+        "default": "on",
+        "options": [
+            {"value": "on", "label": "켜기(근거 밖 내용 자동 교정)"},
+            {"value": "off", "label": "끄기(빠름)"},
+        ],
+        "help": "생성 후 검증 LLM이 본문 근거(facts) 밖 내용·오기를 자동 제거/교정. 시간 약간 추가.",
+    },
+    {
         "id": "emphasis",
         "label": "강조 요소",
         "type": "multiselect",

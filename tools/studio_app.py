@@ -47,6 +47,22 @@ def _tee(prefix, store):
     return _log
 
 
+def list_saved_ocr():
+    """build/ocr/*.md 목록(최근순)."""
+    files = sorted(BUILD_OCR.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return [str(p.name) for p in files]
+
+
+def load_saved_ocr(name):
+    """저장된 OCR 마크다운을 텍스트 박스로 불러오기(재OCR 불필요)."""
+    if not name:
+        return "", "⚠️ 불러올 파일을 선택하세요."
+    p = BUILD_OCR / name
+    if not p.exists():
+        return "", f"⚠️ 파일 없음: {name}"
+    return p.read_text(encoding="utf-8"), f"📂 불러옴: {p} ({p.stat().st_size:,} bytes)"
+
+
 def do_ocr(pdf_file, mode, dpi):
     if not pdf_file:
         return "", "⚠️ PDF를 먼저 올려주세요."
@@ -162,6 +178,11 @@ def build_ui():
                     dpi = gr.Slider(150, 400, value=300, step=50, label="렌더 DPI(OCR)")
                 ocr_btn = gr.Button("① OCR / 추출 실행", variant="primary")
                 ocr_status = gr.Textbox(label="OCR 상태", lines=2)
+                with gr.Row():
+                    saved_dd = gr.Dropdown(choices=list_saved_ocr(), label="기존 OCR 불러오기(재OCR 불필요)",
+                                           scale=3, info="build/ocr/*.md")
+                    refresh_btn = gr.Button("🔄 목록", scale=1)
+                    load_btn = gr.Button("📂 불러오기", scale=1)
                 md_box = gr.Textbox(label="추출 텍스트(수정 가능)", lines=16, max_lines=30)
 
             # ── 우: 스튜디오 패널 ──
@@ -204,6 +225,8 @@ def build_ui():
         file_out = gr.File(label="JSON 다운로드")
 
         ocr_btn.click(do_ocr, [pdf, mode, dpi], [md_box, ocr_status])
+        refresh_btn.click(lambda: gr.update(choices=list_saved_ocr()), None, [saved_dd])
+        load_btn.click(load_saved_ocr, [saved_dd], [md_box, ocr_status])
         analyze_btn.click(do_analyze, [md_box, model] + panel_widgets, [analyze_out])
         gen_btn.click(
             do_generate,

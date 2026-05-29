@@ -237,8 +237,36 @@ def generate(md: str, settings: dict, model: str, meta_over: dict, prefix: str, 
             if not sc.get("title"):
                 sc["title"] = src.get("title", "")
             sc.setdefault("model", settings["image_model"])
+            sc["_facts"] = src.get("facts", "")
             raw_scenes.append(sc)
         log(f"    · {min(i+3, len(outline))}/{len(outline)} 완료")
+
+    # 4) 사실 검증·교정 패스 (옵션) — 근거 밖 내용 자동 제거/교정
+    if settings.get("fact_check", "on") == "on":
+        log("· [검증] 사실 검증·교정 (LLM)...")
+        flagged = 0
+        for i in range(0, len(raw_scenes), 3):
+            batch = raw_scenes[i:i + 3]
+            items = [{"title": s.get("title", ""),
+                      "narration_text": s.get("narration_text", ""),
+                      "facts": s.get("_facts", "")} for s in batch]
+            try:
+                out = ollama_json(model, prompts.verify_prompt(items, settings))
+                checked = out.get("scenes", [])
+            except Exception as e:  # noqa: BLE001
+                log(f"    ! 검증 배치 실패(건너뜀): {e}")
+                continue
+            for j, ck in enumerate(checked):
+                if j >= len(batch):
+                    break
+                fixed = (ck.get("narration_text") or "").strip()
+                issues = ck.get("issues") or []
+                if fixed:
+                    batch[j]["narration_text"] = fixed
+                if issues and not ck.get("grounded", True):
+                    flagged += 1
+                    log(f"    ⚠ '{batch[j].get('title','')}': {', '.join(map(str, issues))[:120]}")
+        log(f"  → 검증 완료 (교정 {flagged}건)")
 
     doc = schema.assemble(full_meta, raw_scenes, prefix,
                           cps=settings["cps"], default_model=settings["image_model"])
