@@ -102,15 +102,34 @@ def do_generate(md, model, chapter, title, subtitle, part, prefix, *panel_values
         return
     settings = panel_mod.resolve(_collect(panel_values))
     logs = []
-    log = _tee("[GEN]", logs)
     print(f"\n[GEN] 시작: model={model}, audience={settings['audience']}", flush=True)
 
-    progress(0.1, desc="분석 중...")
+    # 로그 메시지를 보고 진행바를 단계별로 전진시킨다.
+    import re as _re
+    state = {"p": 0.05}
+
+    def log(m):
+        print(f"[GEN] {m}", flush=True)
+        logs.append(m)
+        if "[1/3]" in m:
+            state["p"] = 0.10; progress(0.10, desc="① 챕터 분석 중...")
+        elif "[2/3]" in m:
+            state["p"] = 0.30; progress(0.30, desc="② 씬 라인업 설계 중...")
+        elif "[3/3]" in m:
+            state["p"] = 0.40; progress(0.40, desc="③ 씬 상세 생성 중...")
+        else:
+            mt = _re.search(r"·\s*(\d+)/(\d+)\s*완료", m)
+            if mt:
+                done, total = int(mt.group(1)), int(mt.group(2))
+                state["p"] = 0.40 + 0.5 * (done / max(1, total))
+                progress(state["p"], desc=f"③ 씬 상세 {done}/{total}...")
+
+    progress(0.05, desc="시작...")
     meta_over = {"chapter": int(chapter or 1), "title": title or None,
                  "subtitle": subtitle or None, "part": part or None}
     pfx = prefix or "ch"
     doc, analysis, rec, target = ms.generate(md, settings, model, meta_over, pfx, log=log)
-    progress(0.9, desc="조립·검증...")
+    progress(0.92, desc="조립·검증...")
 
     errs = schema.validate(doc)
     out = BUILD_SCRIPT / f"{pfx}_script.json"

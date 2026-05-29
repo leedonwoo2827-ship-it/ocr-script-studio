@@ -84,18 +84,95 @@ def count_pages(md: str) -> int:
     return max(1, len(re.findall(r"^## p\.\d+", md, re.M)))
 
 
+AVG_SCENE_SEC = 45      # 씬당 평균 길이(내레이션 길이 하한 기준)
+MAX_SCENES = 44         # 약 30분 상한
+
+
 def resolve_target(rec: dict, settings: dict) -> int:
     mode = settings["length_mode"]
     tv = int(settings.get("target_value") or 0)
     if mode == "scenes" and tv > 0:
-        return tv
+        return max(8, min(tv, MAX_SCENES))
     if mode == "minutes" and tv > 0:
-        return max(8, round(tv * 60 / 42))  # ~42초/씬 가정
+        mins = min(tv, 30)  # 최대 30분
+        return max(8, min(round(mins * 60 / AVG_SCENE_SEC), MAX_SCENES))
     return rec["target"]
 
 
 def _stderr_log(msg):
     print(msg, file=sys.stderr)
+
+
+def _concept_facts(c: dict) -> str:
+    parts = [c.get("summary", "")]
+    if c.get("people"):
+        parts.append("인물: " + ", ".join(c["people"]))
+    if c.get("events"):
+        parts.append("사건/연도: " + ", ".join(c["events"]))
+    return " / ".join(p for p in parts if p)
+
+
+def build_skeleton(analysis: dict, target: int, title: str) -> list:
+    """개념 리스트로 씬 골격을 결정적으로 구성(개수·커버리지 보장, 환각 차단).
+    각 stub: scene_type, title, era, facts(근거 사실)."""
+    concepts = analysis.get("concepts", [])
+    era_span = analysis.get("era_span", "")
+    overview = "이 단원 개관: " + ", ".join(c.get("name", "") for c in concepts)
+
+    # 본문 body 슬롯 = target - 프레이밍(opening, part_intro, closing, next_preview = 4)
+    n_body = max(1, target - 4)
+    if not concepts:
+        chosen = []
+    elif len(concepts) >= n_body:
+        chosen = [dict(c) for c in concepts[:n_body]]
+    else:
+        # 개념이 모자라면 측면을 쪼개 채운다(라운드로빈 + 측면 주석으로 중복 방지)
+        reps = {}
+        chosen = []
+        idx = 0
+        # 각 개념이 몇 번 쓰일지
+        from math import ceil
+        per = ceil(n_body / len(concepts))
+        for c in concepts:
+            reps[c.get("name", "")] = 0
+        while len(chosen) < n_body:
+            c = concepts[idx % len(concepts)]
+            nm = c.get("name", "")
+            reps[nm] += 1
+            d = dict(c)
+            total_for_c = min(per, n_body)  # 표시용
+            if reps[nm] > 1 or per > 1:
+                d["_aspect"] = reps[nm]
+                d["facts"] = (_concept_facts(c) +
+                              f" (이 씬은 '{nm}'의 {reps[nm]}번째 측면 — 앞 씬과 겹치지 않는 다른 세부·인물·사건을 다뤄라.)")
+            chosen.append(d)
+            idx += 1
+
+    stubs = [
+        {"scene_type": "opening_title", "title": title,
+         "era": era_span, "facts": f"단원 「{title}」 전체를 여는 도입. {overview}"},
+        {"scene_type": "part_intro", "title": f"{title} 들어가기",
+         "era": era_span, "facts": f"이 단원에서 배울 핵심을 예고. {overview}"},
+    ]
+    last = len(chosen) - 1
+    mid = len(chosen) // 2
+    for i, c in enumerate(chosen):
+        st = "body"
+        if i == last:
+            st = "climax"        # 마지막 개념은 클라이맥스로
+        elif i == mid and len(chosen) >= 5:
+            st = "bridge"        # 중간 전환
+        nm = c.get("name", f"개념 {i+1}")
+        if c.get("_aspect", 0) > 1:
+            nm = f"{nm} ({c['_aspect']})"
+        stubs.append({"scene_type": st, "title": nm,
+                      "era": c.get("era", era_span),
+                      "facts": c.get("facts") or _concept_facts(c)})
+    stubs.append({"scene_type": "closing", "title": f"{title} 정리",
+                  "era": era_span, "facts": f"배운 내용 요약·의의. {overview}"})
+    stubs.append({"scene_type": "next_preview", "title": "다음 장 예고",
+                  "era": "", "facts": "다음 단원으로의 자연스러운 연결(다음 시대/주제 예고)."})
+    return stubs
 
 
 def analyze(md: str, settings: dict, model: str):
@@ -119,7 +196,10 @@ def generate(md: str, settings: dict, model: str, meta_over: dict, prefix: str, 
     log(f"  → 개념 {len(concepts)}개, 페이지 {n_pages}. {rec['note']}")
     log(f"  → 최종 목표 씬 수: {target} (length_mode={settings['length_mode']})")
 
-    title = meta_over.get("title") or analysis.get("chapter_title", "")
+    title = (meta_over.get("title") or analysis.get("chapter_title") or "").strip()
+    if not title:  # 폴백: OCR 마크다운 첫 H1
+        m = re.search(r"^#\s+(.+)$", md, re.M)
+        title = (m.group(1).strip() if m else "제목 미상")
     full_meta = {
         "chapter": meta_over.get("chapter", 1),
         "title": title,
@@ -135,26 +215,29 @@ def generate(md: str, settings: dict, model: str, meta_over: dict, prefix: str, 
         "closing_text": "다음 장에서 계속...",
     }
 
-    # 2) 라인업
-    log("· [2/3] 씬 라인업 설계 (LLM)...")
-    lineup = ollama_json(model, prompts.lineup_prompt(analysis, target, settings))
-    outline = lineup.get("scenes", [])
-    log(f"  → 라인업 {len(outline)}개 씬")
+    # 2) 골격(결정적): 개념마다 1씬 + 프레이밍 → 개수·커버리지 보장, 환각 차단
+    log("· [2/3] 씬 골격 구성 (결정적, 개념 기반)...")
+    outline = build_skeleton(analysis, target, title)
+    log(f"  → 골격 {len(outline)}개 씬 (body={len(outline)-4})")
 
-    # 3) 씬 상세 (3개씩 배치)
+    # 3) 씬 상세 (3개씩 배치, 각 씬을 facts에 근거)
     log("· [3/3] 씬 상세 생성 (LLM, 3개씩 배치)...")
     raw_scenes = []
     for i in range(0, len(outline), 3):
         batch = outline[i:i + 3]
         out = ollama_json(model, prompts.scene_detail_prompt(batch, settings, title))
         got = out.get("scenes", [])
-        # 입력 scene_type/era를 결과에 보존
-        for j, sc in enumerate(got):
-            src = batch[j] if j < len(batch) else {}
-            sc.setdefault("scene_type", src.get("scene_type", "body"))
-            sc["scene_type"] = src.get("scene_type", sc.get("scene_type", "body"))
+        # 골격의 scene_type/era/title을 결과에 보존(LLM이 바꾸지 못하게)
+        for j in range(len(batch)):
+            sc = got[j] if j < len(got) else {}
+            src = batch[j]
+            sc["scene_type"] = src["scene_type"]
+            sc.setdefault("scene_meta", {})
+            sc["scene_meta"].setdefault("era", src.get("era", ""))
+            if not sc.get("title"):
+                sc["title"] = src.get("title", "")
             sc.setdefault("model", settings["image_model"])
-        raw_scenes.extend(got)
+            raw_scenes.append(sc)
         log(f"    · {min(i+3, len(outline))}/{len(outline)} 완료")
 
     doc = schema.assemble(full_meta, raw_scenes, prefix,
